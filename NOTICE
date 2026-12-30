@@ -1,0 +1,12 @@
+agy-codex-bridge
+Copyright (c) 2026 2061863797
+MIT License, see LICENSE.
+
+Combines and refactors task orchestration, process isolation, and dual-host
+plugin architecture from:
+- agy-for-codex (https://github.com/2061863797/agy-for-codex)
+- codex-for-agy (https://github.com/2061863797/codex-for-agy)
+
+Bundled third-party runtime dependencies retain their own license texts and
+copyright notices in node_modules. Codex and Antigravity are separate products
+and are not distributed with this package.

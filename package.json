@@ -1,0 +1,45 @@
+{
+  "name": "agy-codex-bridge",
+  "version": "1.0.0",
+  "description": "Bidirectional MCP server and dual-host plugin bridging Codex and Antigravity (agy)",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "agy-codex-bridge": "dist/index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "private": true,
+  "files": [
+    "dist",
+    "config.example.json",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json",
+    "typecheck:test": "tsc -p tsconfig.test.json",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "test": "node scripts/run-tests.mjs",
+    "loc": "node scripts/loc.mjs",
+    "check": "npm run build && npm run typecheck:test && npm test && npm run loc",
+    "package:plugin": "npm run build && node scripts/package-plugin.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "zod": "^3.24.2"
+  },
+  "bundledDependencies": [
+    "@modelcontextprotocol/sdk",
+    "zod"
+  ],
+  "devDependencies": {
+    "@types/node": "^22.13.9",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

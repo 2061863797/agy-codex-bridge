@@ -1,0 +1,18 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "agy-codex-bridge",
+  "version": "1.0.0",
+  "description": "让 Codex 通过双向桥本地 MCP 调用本机 Antigravity (agy) 执行分析、对抗式只读复核与授权编码，支持跨端工作区互斥、断线找回与会话续接。",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "agy ↔ Codex Bridge",
+        "shortDescription": "Codex 调用本机 Antigravity (agy) 的双向桥插件端",
+        "longDescription": "基于 agy-codex-bridge 统一运行时（--target agy），为 Codex 提供只读复核、计划与授权编码、断线任务找回、原生额度查询及安全取消能力；与 Antigravity 侧共享跨端工作区互斥锁并阻断双向递归。",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"]
+      }
+    }
+  }
+}

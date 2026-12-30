@@ -1,0 +1,15 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agy-codex-bridge",
+  "displayName": "Codex Bridge",
+  "version": "1.0.0",
+  "description": "按你的要求将分析、对抗式只读复核或授权编码任务委派给本机 Codex，支持后台主动唤醒、跨端工作区互斥、断线找回、会话续接与双模型协同。",
+  "logo": "assets/logo.svg",
+  "license": "MIT",
+  "keywords": ["codex", "mcp", "delegation", "code-review", "bridge"],
+  "suggestedPrompts": [
+    "让 Codex 只读对抗式复核当前工作区的改动，按严重程度给出路径、行号与反例依据。",
+    "用 Codex 修复当前工作区失败的测试，再由你检查差异并独立验收。",
+    "用 /codex-完美协作 推进当前项目：你负责规划、集成和验收，核心模块与冷眼复核交给 Codex。"
+  ]
+}
