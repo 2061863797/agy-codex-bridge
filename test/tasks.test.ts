@@ -29,10 +29,11 @@ const codeIs = (code: string) => (e: unknown) => e instanceof TaskError && e.cod
 const success: Execution = { executionStarted: true, status: 'SUCCESS', response: 'done' };
 
 function fixture(t: TestContext) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-'));
-  t.after(() => fs.rmSync(root, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 }));
-  const cwd = path.join(root, '项目 work');
-  fs.mkdirSync(cwd);
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-')));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true, maxRetries: 10, retryDelay: 150 }));
+  const rawCwd = path.join(root, '项目 work');
+  fs.mkdirSync(rawCwd);
+  const cwd = workspace(rawCwd);
   const config: Config = { stateDir: path.join(root, 'state'), schemaVersion: 1,
     codex: { defaultAutoApprove: false }, agy: { defaultAutoApprove: true } };
   const dir = directory(config);
@@ -717,6 +718,9 @@ if (win) test('W06/W10 真实 Supervisor 在 Unicode TEMP 下拒绝伪造取消�
     await awaitReceipt('.stopped', 18500);
     assert.ok(Date.now() - started >= 14900);
     assert.equal(identityState(child.pid!, created), 'EXITED');
+    const supEnd = Date.now() + 5000;
+    while (identityState(pid, createdAt) !== 'EXITED' && Date.now() < supEnd) await sleep(50);
+    assert.equal(identityState(pid, createdAt), 'EXITED');
   });
 
 test('R01 恢复快照不能复活未确认轮次的候选会话和文字', async t => {

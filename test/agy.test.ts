@@ -16,7 +16,7 @@ import type { Config, ExecutionContext } from '../src/types.js';
 
 const fixture = fileURLToPath(new URL('./fixtures/mock-agy.mjs', import.meta.url));
 function setup(t: TestContext) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acb-agy-'));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'acb-agy-')));
   const cwd = path.join(root, 'workspace'), home = path.join(root, 'home');
   fs.mkdirSync(cwd); fs.mkdirSync(home);
   const oldHome = process.env.HOME, oldProfile = process.env.USERPROFILE;
@@ -31,7 +31,7 @@ function setup(t: TestContext) {
   const context = (report = () => {}): ExecutionContext => {
     const controller = new AbortController();
     return {
-      backend: 'agy', taskId: 'task_test', taskBase: path.join(root, 'task'), token: 'token', signal: controller.signal,
+      backend: 'agy', taskId: 'task_test', taskBase: path.join(root, 'task'), token: 'token', jobToken: 'job-token', signal: controller.signal,
       report, registerSession: () => {},
       watchChild: (child, options) => watchChild(child, controller.signal, async () => true, options)
     };

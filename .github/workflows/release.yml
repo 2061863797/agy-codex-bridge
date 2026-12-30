@@ -45,7 +45,15 @@ jobs:
         shell: pwsh
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.VERSION }}
         run: |
+          npm --version
+          $pkgName = (Get-Content -Raw package.json | ConvertFrom-Json).name
+          $existing = npm view "$pkgName@$($env:VERSION)" version 2>$null
+          if ($LASTEXITCODE -eq 0 -and ($existing | Out-String).Trim() -eq $env:VERSION) {
+            Write-Output "npm 已存在 $pkgName@$($env:VERSION)，跳过重复发布。"
+            exit 0
+          }
           $npmrc = Join-Path $env:RUNNER_TEMP 'publish.npmrc'
           if ($env:NPM_TOKEN) {
             Set-Content -Path $npmrc -Value "//registry.npmjs.org/:_authToken=$($env:NPM_TOKEN)" -NoNewline

@@ -13,12 +13,12 @@ import type { ChildExitReport, Config, ExecutionContext, Progress } from '../src
 
 const fixture = fileURLToPath(new URL('./fixtures/mock-codex.mjs', import.meta.url));
 function setup(t: TestContext) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acb-codex-')), cwd = path.join(root, 'workspace');
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'acb-codex-'))), cwd = path.join(root, 'workspace');
   fs.mkdirSync(cwd);
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const config: Config = { schemaVersion: 1, stateDir: path.join(root, 'state'),
     codex: { codexPath: fixture, defaultAutoApprove: true }, agy: { defaultAutoApprove: true } };
-  const context = (signal = new AbortController().signal): ExecutionContext => ({ backend: 'codex', taskId: 'task_test', taskBase: path.join(root, 'task'), token: 'token', signal,
+  const context = (signal = new AbortController().signal): ExecutionContext => ({ backend: 'codex', taskId: 'task_test', taskBase: path.join(root, 'task'), token: 'token', jobToken: 'job-token', signal,
     report: () => {}, registerSession: () => {}, watchChild: child => {
       const finished = new Promise<ChildExitReport>(resolve => child.once('close', (exitCode, signalCode) => resolve({ exitCode, signal: signalCode, drained: true, streamComplete: true })));
       return { pid: child.pid, waitFinished: () => finished, requestDrain: async () => true };
