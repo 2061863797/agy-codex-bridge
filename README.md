@@ -1,8 +1,20 @@
+<p align="center">
+  <a href="https://huiyan.space/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/huiyan-card-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="assets/huiyan-card-light.svg" />
+      <img alt="AI 订阅与商城（huiyan.space）" src="assets/huiyan-card-light.svg" width="100%" />
+    </picture>
+  </a>
+</p>
+
 # agy ↔ Codex Bridge
 
 将 [agy-for-codex](https://github.com/2061863797/agy-for-codex) 与 [codex-for-agy](https://github.com/2061863797/codex-for-agy) 融合为一套**单一精炼内核、显式双角色 MCP 与双宿主原生插件**，实现 **Codex CLI** 与 **Antigravity (`agy` CLI / 桌面应用)** 之间的安全双向委派。
 
 **1.0.0 · 单二进制显式 `--target` · 结果协议 `schemaVersion: 3` · 跨端工作区互斥 + 双向防递归**
+
+[快速开始](#快速开始) · [下载插件包](https://github.com/2061863797/agy-codex-bridge/releases) · [插件安装说明](plugins-src/README.md) · [配置与环境变量](#配置与环境变量) · [安全与平台保障边界](#安全与平台保障边界)
 
 ## 核心特性
 
@@ -24,28 +36,72 @@
 
 ## 快速开始
 
-### 1. 构建、测试与双端自检
+提供三种接入方式（同一宿主仅保留一种，避免重复注册工具）：
+
+### 方式一：下载双宿主插件包一键安装（推荐，自带全部 Skill 与规则）
+
+直接从 [GitHub Releases](https://github.com/2061863797/agy-codex-bridge/releases) 下载最新 `agy-codex-bridge-plugin-1.0.0.zip`，完整解压到**长期保留**的本地目录（例如 `%LOCALAPPDATA%\agy-codex-bridge\agy-codex-bridge-plugin-1.0.0`），在解压目录内执行：
 
 ```powershell
+# 先预演检查，再同时安装到 Codex 与 Antigravity
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target Both -DryRun
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target Both
+
+# 仅安装单端或升级已有版本
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target Agy -Upgrade
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target Codex -Upgrade
+```
+
+插件包自带独立运行时、全部生产依赖、`/codex` 与 `/codex-完美协作`（Antigravity 侧）以及 `antigravity-delegation`（Codex 侧）技能；详细说明见 [plugins-src/README.md](plugins-src/README.md)。
+
+### 方式二：通过 `npx` 免下载直接使用（纯 MCP 轻量接入）
+
+无需克隆源码仓库或下载 ZIP，直接通过 `npx` 启动对应角色的 MCP 服务或双端自检：
+
+```powershell
+# 运行双端环境自检
+npx -y agy-codex-bridge --doctor
+```
+
+- **在 Codex 中手动接入（`~/.codex/config.toml`）**：
+
+```toml
+[mcp_servers.agy-codex-bridge-agy]
+command = "npx"
+args = ["-y", "agy-codex-bridge", "--target", "agy"]
+```
+
+- **在 Antigravity 中手动接入（MCP 配置）**：
+
+```json
+{
+  "mcpServers": {
+    "codex": {
+      "command": "npx",
+      "args": ["-y", "agy-codex-bridge", "--target", "codex"],
+      "timeoutSeconds": -1,
+      "tools": {
+        "codex_wait": { "background": "always" }
+      }
+    }
+  }
+}
+```
+
+> 提示：`npx` 方式仅提供 MCP 工具；如需自动装入配套 Skill 与常驻防误触发规则，请使用方式一。
+
+### 方式三：从源码克隆构建与本地打包
+
+```powershell
+git clone https://github.com/2061863797/agy-codex-bridge.git
+cd agy-codex-bridge
 npm ci
 npm run check
 node dist/index.js --doctor
-```
-
-`--doctor` 支持 `--target codex|agy|all`（默认 `all`），检查统一配置、本机状态目录原子硬链接与 UNC 拦截、Windows PowerShell `FullLanguage`、旧版并存插件冲突提示，以及两端 CLI 版本/认证/守卫状态。
-
-### 2. 打包与一键安装双宿主插件（Windows）
-
-```powershell
 npm run package:plugin
 ```
 
-产物位于 `release/agy-codex-bridge-plugin-1.0.0.zip` 及同名目录。解压到长期保留的目录后执行：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target Both -DryRun
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target Both
-```
+`--doctor` 支持 `--target codex|agy|all`（默认 `all`），检查统一配置、本机状态目录原子硬链接与路径安全、Windows PowerShell `FullLanguage`、旧版并存插件冲突提示，以及两端 CLI 版本/认证/守卫状态。`npm run package:plugin` 会在 `release/` 下生成自包含插件目录与 UTF-8 ZIP 压缩包。
 
 ## 配置与环境变量
 

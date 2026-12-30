@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    name: Build, Publish npm & GitHub Release
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Verify version matches tag
+        shell: pwsh
+        run: |
+          $pkgVersion = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          "VERSION=$pkgVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tagVersion = $env:GITHUB_REF_NAME -replace '^v', ''
+            if ($tagVersion -ne $pkgVersion) {
+              throw "Tag ($($env:GITHUB_REF_NAME)) 与 package.json 版本 ($pkgVersion) 不一致。"
+            }
+          }
+        id: meta
+      - name: Install dependencies
+        run: npm ci
+      - name: Run full check
+        run: npm run check
+      - name: Package dual-host plugin bundle
+        run: npm run package:plugin
+      - name: Publish to npm
+        shell: pwsh
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          $npmrc = Join-Path $env:RUNNER_TEMP 'publish.npmrc'
+          if ($env:NPM_TOKEN) {
+            Set-Content -Path $npmrc -Value "//registry.npmjs.org/:_authToken=$($env:NPM_TOKEN)" -NoNewline
+            $env:NPM_CONFIG_USERCONFIG = $npmrc
+          }
+          try {
+            npm publish --access public --provenance --ignore-scripts
+            if ($LASTEXITCODE -ne 0) { throw "npm publish 失败（退出码 $LASTEXITCODE）。" }
+          } finally {
+            if (Test-Path -LiteralPath $npmrc) { Remove-Item -LiteralPath $npmrc -Force }
+          }
+      - name: Create or update GitHub Release with plugin ZIP
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.VERSION }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $zip = "release/agy-codex-bridge-plugin-$($env:VERSION).zip"
+          if (-not (Test-Path -LiteralPath $zip)) { throw "缺少插件压缩包：$zip" }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zip --clobber
+          } else {
+            gh release create $tag $zip --title "agy-codex-bridge $tag" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw "GitHub Release 发布失败（退出码 $LASTEXITCODE）。" }

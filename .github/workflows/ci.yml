@@ -3,7 +3,17 @@ name: CI
 on:
   push:
     branches: [main, master]
+    paths-ignore:
+      - 'README.md'
+      - 'plugins-src/README.md'
+      - 'assets/**'
+      - 'plugins-src/antigravity/assets/**'
   pull_request:
+    paths-ignore:
+      - 'README.md'
+      - 'plugins-src/README.md'
+      - 'assets/**'
+      - 'plugins-src/antigravity/assets/**'
   workflow_dispatch:
 
 permissions:

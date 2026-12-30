@@ -10,10 +10,31 @@
   "engines": {
     "node": ">=20"
   },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "antigravity",
+    "agy",
+    "codex",
+    "ai",
+    "bridge"
+  ],
+  "author": "2061863797",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/2061863797/agy-codex-bridge.git"
+  },
+  "homepage": "https://github.com/2061863797/agy-codex-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/2061863797/agy-codex-bridge/issues"
+  },
   "license": "MIT",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "files": [
     "dist",
+    "assets",
     "config.example.json",
     "README.md",
     "LICENSE",
@@ -27,6 +48,7 @@
     "test": "node scripts/run-tests.mjs",
     "loc": "node scripts/loc.mjs",
     "check": "npm run build && npm run typecheck:test && npm test && npm run loc",
+    "prepublishOnly": "npm run check",
     "package:plugin": "npm run build && node scripts/package-plugin.mjs"
   },
   "dependencies": {
