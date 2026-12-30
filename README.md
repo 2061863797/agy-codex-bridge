@@ -12,7 +12,7 @@
 
 **让 Antigravity (`agy`) 与 Codex 互相委派任务的双向 MCP 与双宿主原生插件。**
 
-**v1.0.0 · Windows 10/11 & Linux 正式支持 · macOS 实验性支持（Node.js ≥ 20）**
+**v1.1.0 · Windows 10/11 & Linux 正式支持 · macOS 实验性支持（Node.js ≥ 20）**
 
 [解决什么问题](#解决什么问题) · [快速安装](#快速安装) · [实际使用例子](#实际使用例子) · [工具一览](#工具一览) · [可选配置](#可选配置) · [架构与安全说明](ARCHITECTURE.md)
 
@@ -42,8 +42,8 @@
 
 ### 方式一：下载双宿主插件包一键安装（推荐，自带全部 Skill 与规则）
 
-1. 前往 [GitHub Releases](https://github.com/2061863797/agy-codex-bridge/releases) 下载最新 `agy-codex-bridge-plugin-1.0.0.zip`。
-2. 完整解压到一个**长期保留**的本地目录（例如 Windows 的 `%LOCALAPPDATA%\agy-codex-bridge\agy-codex-bridge-plugin-1.0.0` 或 Linux / macOS 的 `~/.local/share/agy-codex-bridge/agy-codex-bridge-plugin-1.0.0`）。
+1. 前往 [GitHub Releases](https://github.com/2061863797/agy-codex-bridge/releases) 下载最新 `agy-codex-bridge-plugin-1.1.0.zip`。
+2. 完整解压到一个**长期保留**的本地目录（例如 Windows 的 `%LOCALAPPDATA%\agy-codex-bridge\agy-codex-bridge-plugin-1.1.0` 或 Linux / macOS 的 `~/.local/share/agy-codex-bridge/agy-codex-bridge-plugin-1.1.0`）。
 3. 在解压根目录执行对应平台安装命令：
 
 **Windows（PowerShell）**：

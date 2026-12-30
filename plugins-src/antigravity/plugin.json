@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agy-codex-bridge",
   "displayName": "Codex Bridge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "按你的要求将分析、对抗式只读复核或授权编码任务委派给本机 Codex，支持后台主动唤醒、跨端工作区互斥、断线找回、会话续接与双模型协同。",
   "logo": "assets/logo.svg",
   "license": "MIT",
