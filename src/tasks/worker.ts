@@ -8,9 +8,9 @@ import type { Backend, ChildExitReport, Execution, ExecutionContext, WatchedChil
 import { BRIDGE_JOB_TOKEN_ENV, BRIDGE_LAUNCH_TOKEN_ENV, deleteEnvKeys } from '../shared/env.js';
 import { capResponse, clean, MAX_PARTIAL_RESPONSE_CHARS, redact, sanitizeUsage } from '../shared/sanitize.js';
 import { reportChanges, snapshot } from './changes.js';
-import { requireSelfIdentity } from './identity.js';
+import { pidExists, requireSelfIdentity } from './identity.js';
 import { armJob, drainJob } from './job.js';
-import { drainPosix, trackGroup } from './posix.js';
+import { drainPosix, requireDarwinLeader, trackGroup } from './posix.js';
 import { getBackend } from './registry.js';
 import { bindingFor, directory, hasToken, key, OutcomeSchema, publish, read, readOutcome, readTask, register,
   retryIo, save, stopReason, TaskError, taskIdPattern, TerminalSnapshotSchema, violation, workspace, write,
@@ -73,8 +73,9 @@ function failed(e: unknown, started: boolean): Execution {
     failureStage: started ? 'CLI' : 'PREPARING' };
 }
 
-export async function runWorkerTask(file: string, task: Task, launch: Launch, backend: Backend): Promise<void> {
+export async function runWorkerTask(file: string, task: Task, launch: Launch, backend: Backend, dedicated = false): Promise<void> {
   const dir = path.dirname(file), controller = new AbortController(), signal = controller.signal;
+  const darwin = process.platform === 'darwin';
   const initial = task.progress, original = launch.prepared.input.conversation_id;
   let before: ReturnType<typeof snapshot>, watched: WatchedChild | undefined, draining: Promise<boolean> | undefined;
   let stateError: unknown, locked: string | undefined, active = false, registered = !!original;
@@ -90,6 +91,8 @@ export async function runWorkerTask(file: string, task: Task, launch: Launch, ba
   const drain = () => draining ??= (async () => {
     if (process.platform === 'win32') return drainJob(file, task.token);
     if (!publish(file + '.drain', task.token) && !hasToken(file + '.drain', task.token)) return false;
+    // 嵌入调用没有独占进程组，只能观察直接子进程，不能对所在组发信号。
+    if (darwin && !dedicated) return !task.cliPid || !pidExists(task.cliPid);
     return drainPosix(task);
   })();
   const registerSession: ExecutionContext['registerSession'] = (id, meta) => {
@@ -125,9 +128,13 @@ export async function runWorkerTask(file: string, task: Task, launch: Launch, ba
   };
   const watch: ExecutionContext['watchChild'] = (child, options) => {
     if (watched || draining || fs.existsSync(file + '.drain')) throw new TaskError('STOPPING', '禁止重新启动 CLI。');
+    if (darwin) task.cliPid = child.pid;
     watched = watchChild(child, signal, drain, options);
     if (process.platform !== 'win32' && child.pid) {
-      try { trackGroup(task, child.pid); save(file, task); }
+      try {
+        if (darwin) save(file, task); // 探针失败或 CLI 脱组时，冷启动仍能核对已登记 PID。
+        if (!darwin || dedicated) { trackGroup(task, child.pid); save(file, task); }
+      }
       catch (e) { failState(e); }
     }
     return watched;
@@ -141,7 +148,10 @@ export async function runWorkerTask(file: string, task: Task, launch: Launch, ba
       if (process.platform === 'win32') {
         if (!task.armed) await armJob(file, task);
         if (!hasToken(file + '.armed', task.token)) throw new TaskError('JOB_UNAVAILABLE', '无法核验 Job。');
-      } else task.jobToken = randomUUID();
+      } else {
+        if (darwin && dedicated) requireDarwinLeader();
+        task.jobToken = randomUUID();
+      }
       task.armed = true;
       task.phase = 'STARTING';
       save(file, task);
@@ -238,7 +248,7 @@ export async function workerMain(file: string, token: string | undefined, timeou
     || p.autoApprove !== task.autoApprove || p.cliMode !== task.cliMode || key(directory(launch.config)) !== key(path.dirname(file)))
     throw new Error('WORKER_BINDING_INVALID');
   retryIo(() => fs.unlinkSync(file + '.launch'));
-  await runWorkerTask(file, task, launch, await getBackend(task.backend));
+  await runWorkerTask(file, task, launch, await getBackend(task.backend), true);
 }
 
 if (process.argv[1] && key(path.resolve(process.argv[1])) === key(fileURLToPath(import.meta.url))) {

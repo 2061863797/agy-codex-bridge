@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const srcDir = path.join(root, 'src');
+const MAX_LOC = 4800;
 
 function collect(dir) {
   const out = [];
@@ -23,3 +24,7 @@ for (const file of files) {
   console.log(`${String(nonEmpty).padStart(5)}  ${path.relative(root, file)}`);
 }
 console.log(`TOTAL: ${total} non-empty lines across ${files.length} src files`);
+if (total > MAX_LOC) {
+  console.error(`源码非空行数 ${total} 超出上限 ${MAX_LOC}。`);
+  process.exitCode = 1;
+}

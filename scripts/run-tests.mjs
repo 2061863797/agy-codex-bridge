@@ -12,14 +12,18 @@ const files = fs.existsSync(testDir)
 if (!files.length) throw new Error('未找到测试文件');
 
 // 隔离临时主目录与本地配置目录，确保单元测试（含只读守卫与独立 worker）绝不污染宿主用户环境。
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'acb-test-home-'));
+const darwin = process.platform === 'darwin';
+const home = fs.mkdtempSync(path.join(darwin ? '/private/tmp' : os.tmpdir(), 'acb-test-home-'));
 try {
   const localAppData = path.join(home, 'AppData', 'Local');
   if (process.platform === 'win32') fs.mkdirSync(localAppData, { recursive: true });
+  else fs.chmodSync(home, 0o700);
+  if (darwin) fs.mkdirSync(path.join(home, 'tmp'), { mode: 0o700 });
   const env = {
     ...process.env,
     HOME: home,
     USERPROFILE: home,
+    ...(darwin ? { TMPDIR: path.join(home, 'tmp') } : {}),
     ...(process.platform === 'win32' ? { LOCALAPPDATA: localAppData } : {}),
     AGY_CODEX_BRIDGE_CONFIG: undefined,
     AGY_CODEX_BRIDGE_STATE_DIR: undefined,

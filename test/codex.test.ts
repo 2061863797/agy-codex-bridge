@@ -103,6 +103,7 @@ test('codex enforces 5 MiB RPC line cap, bounded tracker/collector memory, Abort
   fs.mkdirSync(binDir);
   const fakeBin = path.join(binDir, process.platform === 'win32' ? 'codex.exe' : 'codex');
   fs.writeFileSync(fakeBin, 'stub');
+  if (process.platform !== 'win32') fs.chmodSync(fakeBin, 0o755);
   const blockedDir = path.join(value.root, 'blocked');
   const origStat = fs.statSync;
   const mockStat = t.mock.method(fs, 'statSync', (p: fs.PathLike, opts?: fs.StatSyncOptions) => {
@@ -113,4 +114,19 @@ test('codex enforces 5 MiB RPC line cap, bounded tracker/collector memory, Abort
     const found = findCodex({ defaultAutoApprove: true }, { PATH: blockedDir + path.delimiter + binDir });
     assert.equal(found, fakeBin);
   } finally { mockStat.mock.restore(); }
+});
+
+if (process.platform !== 'win32') test('POSIX findCodex 跳过不可执行文件并保留显式入口和 PATH 优先级', t => {
+  const { root } = setup(t);
+  const local = path.join(root, '.local/bin/codex'), candidate = path.join(root, 'codex');
+  fs.mkdirSync(path.dirname(local), { recursive: true });
+  fs.writeFileSync(local, 'stub', { mode: 0o755 });
+  fs.writeFileSync(candidate, 'stub', { mode: 0o644 });
+  const find = (codexPath?: string) => findCodex({ defaultAutoApprove: true, codexPath }, { PATH: root, HOME: root });
+  assert.equal(find(), local);
+  assert.throws(() => find(candidate), { code: 'CODEX_NOT_FOUND' });
+  fs.chmodSync(candidate, 0o755);
+  assert.equal(find(), candidate);
+  assert.equal(find(local), local);
+  assert.equal(find(fixture), fixture);
 });

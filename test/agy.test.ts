@@ -10,7 +10,7 @@ import { CliEventParser } from '../src/backends/agy/cli-events.js';
 import { findAgy } from '../src/backends/agy/command.js';
 import { PartialOutput } from '../src/backends/agy/partial-output.js';
 import { TaskProgress } from '../src/backends/agy/progress.js';
-import { ensureReadonlyGuard, READONLY_ENV, ReadonlyAudit } from '../src/backends/agy/readonly-guard.js';
+import { ensureReadonlyGuard, READONLY_ENV, READONLY_PLUGIN, ReadonlyAudit, verifyReadonlyGuard } from '../src/backends/agy/readonly-guard.js';
 import { watchChild } from '../src/tasks/worker.js';
 import type { Config, ExecutionContext } from '../src/types.js';
 
@@ -176,6 +176,7 @@ test('C2/C3/M6/m5/m6 quota push error safety, tool-shaped unknown event audit, u
   fs.mkdirSync(binDir);
   const fakeAgy = path.join(binDir, process.platform === 'win32' ? 'agy.exe' : 'agy');
   fs.writeFileSync(fakeAgy, 'stub');
+  if (process.platform !== 'win32') fs.chmodSync(fakeAgy, 0o755);
   const blockedDir = path.join(value.root, 'blocked');
   const origStat = fs.statSync;
   const mockStat = t.mock.method(fs, 'statSync', (p: fs.PathLike, opts?: fs.StatSyncOptions) => {
@@ -187,3 +188,45 @@ test('C2/C3/M6/m5/m6 quota push error safety, tool-shaped unknown event audit, u
     assert.equal(found.executable, fakeAgy);
   } finally { mockStat.mock.restore(); }
 });
+
+if (process.platform !== 'win32') {
+  test('POSIX findAgy 跳过不可执行文件，依次使用显式路径、PATH、用户安装目录', t => {
+    const { config, root, home } = setup(t);
+    const local = path.join(home, '.local/bin/agy'), candidate = path.join(root, 'agy');
+    fs.mkdirSync(path.dirname(local), { recursive: true });
+    fs.writeFileSync(local, 'stub', { mode: 0o755 });
+    fs.writeFileSync(candidate, 'stub', { mode: 0o644 });
+    const find = (agyPath?: string) => findAgy({ ...config, agy: { ...config.agy, agyPath } }, { PATH: root, HOME: home });
+    assert.equal(find().executable, local);
+    assert.throws(() => find(candidate), { code: 'AGY_NOT_FOUND' });
+    fs.chmodSync(candidate, 0o755);
+    assert.equal(find().executable, candidate);
+    assert.equal(find(local).executable, local);
+    assert.deepEqual(find(fixture).cliArgsPrefix, [fixture]);
+  });
+
+  test('POSIX 只读钩子在无 PATH 和含空格、单引号、中文的路径下执行并拒绝链接', t => {
+    const { root } = setup(t);
+    process.env.HOME = path.join(root, "只读 ' 目录");
+    const directory = ensureReadonlyGuard();
+    const hooks = JSON.parse(fs.readFileSync(path.join(directory, 'hooks.json'), 'utf8'));
+    const command = hooks[READONLY_PLUGIN].PreToolUse[0].hooks[0].command;
+    assert.match(command, /^\/bin\/sh /);
+    const wrapper = fs.readFileSync(path.join(directory, 'guard.sh'), 'utf8');
+    assert.doesNotMatch(wrapper, /dirname/);
+    assert.match(wrapper, /\/bin\/cat/);
+    const log = path.join(root, 'audit.log');
+    const run = (tool: string, file?: string) => execFileSync('/bin/sh', ['-c', command], {
+      env: { PATH: '', [READONLY_ENV]: file }, encoding: 'utf8', stdio: 'pipe', input: JSON.stringify({ toolCall: { name: tool } })
+    });
+    assert.equal(run('write_file'), '');
+    assert.equal(run('read_file', log), '');
+    assert.equal(JSON.parse(run('write_file', log)).decision, 'deny');
+    assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 2);
+    ensureReadonlyGuard(path.join(root, "不存在的 ' node"));
+    assert.equal(JSON.parse(run('read_file', log)).decision, 'deny');
+    const link = path.join(root, 'guard-link');
+    fs.symlinkSync(directory, link);
+    assert.throws(() => verifyReadonlyGuard(process.execPath, link), { code: 'READONLY_GUARD_UNAVAILABLE' });
+  });
+}

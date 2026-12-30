@@ -22,7 +22,7 @@ export const TASK_ARTIFACTS = [
   '.launch', '.armed', '.arming', '.stopping', '.drain', '.drained', '.partial.md', '.guard.log', '.log',
   '.workspace', '.json', '.cancel', '.collected', '.job-error', '.outcome', '.recovered', '.stopped', '.pruning'
 ] as const;
-export const POSIX_SYSTEM_DIRECTORIES = ['/etc', '/usr', '/bin', '/sbin', '/lib', '/var', '/System', '/Library', '/private'] as const;
+export const POSIX_SYSTEM_DIRECTORIES = ['/etc', '/usr', '/bin', '/sbin', '/lib', '/var', '/System', '/Library', '/private', '/Applications'] as const;
 const activity = z.object({
   tool: z.string().max(128).optional(), file: z.string().max(2048).optional(), command: z.string().max(512).optional()
 }).strict();
@@ -111,7 +111,20 @@ export function validateWorkspaceSafety(dirPath: string): { safe: boolean; reaso
   }
 
   if (process.platform !== 'win32') {
-    const blocked = POSIX_SYSTEM_DIRECTORIES.find(dir => normalized === dir || normalized.startsWith(dir + '/'));
+    const darwin = process.platform === 'darwin';
+    const project = darwin && /^\/private\/tmp\/[^/]+(?=\/|$)/.exec(normalized)?.[0];
+    if (project) {
+      try {
+        const stat = fs.lstatSync(project);
+        if (stat.isDirectory() && stat.uid === process.getuid?.() && !(stat.mode & 0o002)) return { safe: true };
+      } catch { return { safe: false, reason: '无法核验临时项目目录的归属和权限。' }; }
+    }
+    const dirs = darwin ? [...POSIX_SYSTEM_DIRECTORIES, '/opt/homebrew'] : POSIX_SYSTEM_DIRECTORIES;
+    const target = darwin ? normalized.toLowerCase() : normalized;
+    const blocked = dirs.find(dir => {
+      const root = darwin ? dir.toLowerCase() : dir;
+      return target === root || target.startsWith(root + '/');
+    });
     if (blocked) {
       return { safe: false, reason: `目标目录（${normalized}）位于系统目录 ${blocked} 内，禁止执行任务。` };
     }
@@ -149,28 +162,55 @@ export function workspace(dir: string): string {
 export function key(dir: string): string {
   return process.platform === 'win32' ? dir.toLowerCase() : dir;
 }
-export function overlaps(a: string, b: string): boolean {
+// APFS 可能通过不同的大小写或 Unicode 形式访问同一目录。只用于准入，不能放宽会话路径绑定。
+function containsDirectory(root: string, candidate: string): boolean {
+  try {
+    const id = fs.statSync(root, { bigint: true });
+    for (;;) {
+      const current = fs.statSync(candidate, { bigint: true });
+      if (current.dev === id.dev && current.ino === id.ino) return true;
+      const parent = path.dirname(candidate);
+      if (parent === candidate) return false;
+      candidate = parent;
+    }
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw e;
+  }
+}
+export function overlaps(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
   const left = key(a), right = key(b);
-  return left === right || left.startsWith(path.join(right, path.sep)) || right.startsWith(path.join(left, path.sep));
+  return left === right || left.startsWith(path.join(right, path.sep)) || right.startsWith(path.join(left, path.sep))
+    || platform === 'darwin' && (containsDirectory(a, b) || containsDirectory(b, a));
 }
 
 function checkPrivateDir(target: string, stat: fs.Stats, platform: NodeJS.Platform, label: string): void {
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw new TaskError('STATE_DIR_UNAVAILABLE', label + '不能是符号链接或非目录：' + target);
-  if (platform !== 'win32' && (stat.mode & 0o077) !== 0)
-    throw new TaskError('STATE_DIR_UNAVAILABLE', label + '权限过宽，仅允许当前用户访问（0700）。');
+  if (platform !== 'win32' && (stat.mode & 0o777) !== 0o700)
+    throw new TaskError('STATE_DIR_UNAVAILABLE', label + '权限必须为 0700，仅允许当前用户访问。');
 }
 
-export function checkStatePath(stateDir: string, platform: NodeJS.Platform = process.platform): string {
+function statePath(stateDir: string, platform: NodeJS.Platform): string {
   if (!absolutePath.safeParse(stateDir).success) throw new TaskError('INVALID_CONFIG', '状态目录必须为绝对路径。');
   const requested = stripExtendedPrefix(path.resolve(stateDir));
   if (platform === 'win32' && requested.startsWith('\\\\')) throw new TaskError('STATE_HARDLINK_UNAVAILABLE', '状态目录不支持 Windows 网络路径（UNC）。');
+  const alias = platform === 'darwin' && /^\/(?:tmp|var)(?=\/|$)/.exec(requested)?.[0];
+  if (!alias || !fs.lstatSync(alias).isSymbolicLink()) return requested;
+  const link = fs.readlinkSync(alias);
+  if (link !== 'private' + alias && link !== '/private' + alias)
+    throw new TaskError('STATE_DIR_UNAVAILABLE', '系统目录别名指向异常：' + alias);
+  return '/private' + requested;
+}
+
+export function checkStatePath(stateDir: string, platform: NodeJS.Platform = process.platform): string {
+  const requested = statePath(stateDir, platform);
   let current = requested, deepest: string | undefined;
   for (;;) {
     const stat = fs.lstatSync(current, { throwIfNoEntry: false });
     if (stat) {
-      const darwinRoot = platform === 'darwin' && (current === '/var' || current === '/tmp');
-      if (!darwinRoot && current === requested) checkPrivateDir(current, stat, platform, '状态目录');
-      else if (!darwinRoot && (stat.isSymbolicLink() || !stat.isDirectory()))
+      if (current === requested) checkPrivateDir(current, stat, platform, '状态目录');
+      else if (stat.isSymbolicLink() || !stat.isDirectory())
         throw new TaskError('STATE_DIR_UNAVAILABLE', '状态目录路径不能包含符号链接或非目录：' + current);
       deepest ??= current;
     }
@@ -185,16 +225,19 @@ export function checkStatePath(stateDir: string, platform: NodeJS.Platform = pro
 }
 
 export function checkJobsDir(stateDir: string, platform: NodeJS.Platform = process.platform): string {
-  const dir = path.join(path.resolve(stateDir), 'jobs-v1');
+  const parent = statePath(stateDir, platform), dir = path.join(parent, 'jobs-v1');
+  checkStatePath(parent, platform);
   const existing = fs.lstatSync(dir, { throwIfNoEntry: false });
   if (existing) checkPrivateDir(dir, existing, platform, '任务目录');
   return dir;
 }
 
 export function directory(config: Config, platform: NodeJS.Platform = process.platform): string {
-  checkStatePath(config.stateDir, platform);
-  const stateDir = path.resolve(config.stateDir), dir = checkJobsDir(stateDir, platform);
-  if (!fs.lstatSync(dir, { throwIfNoEntry: false })) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const dir = checkJobsDir(config.stateDir, platform), stateDir = path.dirname(dir);
+  if (!fs.lstatSync(dir, { throwIfNoEntry: false })) {
+    checkStatePath(stateDir, platform);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
   const verifiedParent = checkStatePath(stateDir, platform);
   checkPrivateDir(dir, fs.lstatSync(dir), platform, '任务目录');
   const resolved = stripExtendedPrefix(fs.realpathSync.native(dir));

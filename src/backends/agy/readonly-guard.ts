@@ -94,12 +94,13 @@ function readonlyWrapper(directory: string, node: string) {
   const wrapper = windows
     ? ['@echo off', 'if not defined ' + READONLY_ENV + ' (more >nul & exit /b 0)', '"' + node + '" "%~dp0guard.mjs"',
       'if errorlevel 1 echo ' + deny, 'exit /b 0', ''].join('\r\n')
-    : ['#!/bin/sh', 'if [ -z "$' + READONLY_ENV + '" ]; then cat >/dev/null; exit 0; fi', quote(node) + ' "$(dirname "$0")/guard.mjs"',
-      'if [ "$?" != 0 ]; then printf "%s\\n" ' + quote(deny) + '; fi', 'exit 0', ''].join('\n');
+    : ['#!/bin/sh', 'if [ -z "$' + READONLY_ENV + '" ]; then /bin/cat >/dev/null; exit 0; fi',
+      quote(node) + ' ' + quote(path.resolve(directory, 'guard.mjs')),
+      'if [ "$?" != 0 ]; then /bin/cat >/dev/null; printf "%s\\n" ' + quote(deny) + '; fi', 'exit 0', ''].join('\n');
   return { file, wrapper, windows };
 }
 function manifestFor(file: string, windows: boolean) {
-  const command = windows ? windowsCommand(file) : 'sh ' + quote(file);
+  const command = windows ? windowsCommand(file) : '/bin/sh ' + quote(path.resolve(file));
   return JSON.stringify({ [READONLY_PLUGIN]: { PreToolUse: [{ matcher: '*',
     hooks: [{ type: 'command', command, timeout: 30 }] }] } }, null, 2) + '\n';
 }

@@ -16,11 +16,11 @@ import { captureCreatedAt, captureCreatedAtAsync, identityState, identityStateAs
   rememberIdentity, requireSelfIdentity } from '../src/tasks/identity.js';
 import { cancelTask, pruneTasks, submitTask, taskStatus, waitTask } from '../src/tasks/index.js';
 import { abortWindowsWorker, drainJob, startWindowsWorker, supervisor } from '../src/tasks/job.js';
-import { cliSpawnOptions, confirmPosixStop, drainPosix, procIdentity } from '../src/tasks/posix.js';
+import { cliSpawnOptions, confirmPosixStop, darwinSnapshot, drainPosix, procIdentity, requireDarwinLeader, trackGroup } from '../src/tasks/posix.js';
 import { getBackend, registerBackend } from '../src/tasks/registry.js';
-import { bindingFor, checkStatePath, coordinate, directory, hasToken, isCollected, lookup, OutcomeSchema, publish, read, readOutcome, readTask,
+import { bindingFor, checkJobsDir, checkStatePath, coordinate, directory, hasToken, isCollected, lookup, OutcomeSchema, overlaps, publish, read, readOutcome, readTask,
   recoverExit, register, save, sessionFile, stopReason, TASK_ARTIFACTS, TaskError, TerminalSnapshotSchema,
-  workspace, write, type Launch, type Task } from '../src/tasks/store.js';
+  validateWorkspaceSafety, workspace, write, type Launch, type Task } from '../src/tasks/store.js';
 import { runWorkerTask, watchChild, workerMain } from '../src/tasks/worker.js';
 
 const win = process.platform === 'win32';
@@ -285,7 +285,9 @@ test('W09 终态正文不能代替 .stopped，未确认前不公开结果、不�
 
 // 仅在独立测试 worker 中注册假后端，不依赖将来的真实 CLI 或插件。
 test('W10 真实独立 worker 和子树，扩容枚举、排空继承管道、后续进程不被误杀、首次提交不领取', async t => {
-  const { config, input, dir } = fixture(t);
+  const { config, input, dir, create } = fixture(t);
+  const deleted = create({ workspaceDir: path.join(dir, 'deleted'), status: 'SUCCESS', finishedAt: Date.now() });
+  publish(deleted.file + '.stopped', deleted.task.token);
   registerBackend('agy', async () => backend('agy'));
   const urls = ['registry', 'posix'].map(name => new URL('../src/tasks/' + name + '.ts', import.meta.url).href);
   const cli = [
@@ -428,6 +430,218 @@ test('L04 TERM 后仍在的脱组进程按同一实例 KILL，发送失败保持
   io.signal = () => { throw ioError('EPERM'); };
   assert.equal(await drainPosix(task, io, 0), false);
 });
+
+function fakeDarwin(t: TestContext) {
+  const worker = process.pid, probe = worker + 1, cli = worker + 2, descendant = worker + 3;
+  const state = { scans: 0, leader: worker, more: '', groupAlive: false, error: '' };
+  const sent: [number, NodeJS.Signals | 0][] = [];
+  const row = (pid: number, group = worker, second = 1) => `  ${pid}  ${group} Fri Jan  2 03:04:0${second} 1970\n`;
+  t.mock.method(childProcess, 'spawnSync', () => {
+    state.scans++;
+    const stdout = row(0, 0) + row(1, 1) + row(worker, state.leader) + row(probe, state.leader) + state.more;
+    return { stdout, stderr: state.error, status: 0, pid: probe };
+  });
+  const io = {
+    snapshot: darwinSnapshot,
+    signal(pid: number, name: NodeJS.Signals | 0) {
+      sent.push([pid, name]);
+      if (!name && !state.groupAlive) throw ioError('ESRCH');
+    }
+  };
+  return { worker, probe, cli, descendant, state, sent, row, io };
+}
+
+test('Darwin ps 仅接受完整快照，lstart 转 UTC 秒，独立组长与 CLI 组必须匹配', t => {
+  const { task } = fixture(t).create({ jobToken: randomUUID() });
+  const { worker, probe, cli, state, row, io } = fakeDarwin(t);
+  state.more = row(cli);
+  const snapshot = io.snapshot();
+  assert.ok(!snapshot.has(probe));
+  assert.deepEqual(snapshot.get(cli), { group: worker, start: String(Date.UTC(1970, 0, 2, 3, 4, 1) / 1000) });
+  requireDarwinLeader();
+  trackGroup(task, cli, io);
+  assert.equal(task.cliStartTime, '97441');
+  state.leader = 1;
+  assert.throws(() => requireDarwinLeader(), codeIs('JOB_UNAVAILABLE'));
+  state.leader = worker;
+  state.more = row(cli, cli);
+  assert.throws(() => trackGroup(task, cli, io), codeIs('JOB_UNAVAILABLE'));
+  for (const bad of ['invalid\n', row(cli).replace('Jan  2', 'Feb 31'), row(cli).replace('Fri', 'Sun'),
+    row(cli).replace('03:04', '24:00'), row(cli).trimEnd(), row(cli) + row(cli), row(0x80000000)]) {
+    state.more = bad;
+    assert.throws(io.snapshot);
+  }
+  state.more = '';
+  state.error = 'partial output';
+  assert.throws(io.snapshot);
+});
+
+test('Darwin 组内逐 PID 复核后才发 TERM/KILL，不信任复用 PID、脱组 CLI 或非组长', async t => {
+  const { task } = fixture(t).create({ jobToken: randomUUID() });
+  const { worker, cli, descendant, state, sent, row, io } = fakeDarwin(t);
+  state.more = row(cli) + row(descendant) + row(worker + 4, 1);
+  trackGroup(task, cli, io);
+  const send = io.signal;
+  io.signal = (pid, name) => {
+    send(pid, name);
+    if (name === 'SIGTERM' && pid === cli) state.more = row(descendant);
+    if (name === 'SIGKILL') state.more = '';
+  };
+  assert.equal(await drainPosix(task, io, 100), true);
+  const delivered = () => sent.filter(([, name]) => name !== 0);
+  assert.deepEqual(delivered(), [[cli, 'SIGTERM'], [descendant, 'SIGTERM'], [descendant, 'SIGKILL']]);
+  sent.length = 0;
+  for (const change of [row(cli, worker, 2), row(cli, cli)]) {
+    let calls = 0;
+    io.snapshot = () => { state.more = ++calls === 1 ? row(cli) : change; return darwinSnapshot(); };
+    assert.equal(await drainPosix(task, io, 0), false);
+    assert.ok(calls >= 2);
+  }
+  state.leader = 1;
+  assert.equal(await drainPosix(task, io, 0), false);
+  assert.deepEqual(delivered(), []);
+});
+
+test('Darwin 冷启动只观察旧组，两次空扫描之间必须收到 ESRCH，脱组或探针不确定不签发 .stopped', async t => {
+  const { worker, cli, state, sent, row, io } = fakeDarwin(t);
+  const old = worker + 10;
+  const { file, task } = fixture(t).create({ pid: old, cliPid: cli, cliStartTime: '97441', jobToken: randomUUID() });
+  const confirm = () => confirmPosixStop(file, task, true, io);
+  assert.equal(confirmPosixStop(file, { ...task, jobToken: undefined }, true, io), false);
+  assert.equal(confirmPosixStop(file, { ...task, jobToken: task.token }, true, io), false);
+  state.more = row(cli, old);
+  assert.equal(confirmPosixStop(file, task, false, io), false);
+  assert.equal(confirm(), false);
+  assert.equal(await drainPosix(task, io, 0), false);
+  state.more = row(cli, cli);
+  assert.equal(confirm(), false);
+  state.more = '';
+  state.error = 'incomplete';
+  assert.equal(confirm(), false);
+  state.error = '';
+  state.groupAlive = true;
+  assert.equal(confirm(), false);
+  state.groupAlive = false;
+  const send = io.signal;
+  io.signal = () => { throw ioError('EPERM'); };
+  assert.equal(confirm(), false);
+  io.signal = (pid, name) => { if (pid === -old) state.more = row(cli, old); send(pid, name); };
+  assert.equal(confirm(), false);
+  assert.ok(!fs.existsSync(file + '.stopped'));
+  state.more = '';
+  state.scans = 0;
+  io.signal = send;
+  assert.equal(confirm(), true);
+  assert.equal(state.scans, 2);
+  assert.ok(sent.some(([pid]) => pid === -old));
+  assert.ok(sent.every(([, name]) => name === 0));
+  assert.ok(hasToken(file + '.stopped', task.token));
+});
+
+if (process.platform === 'darwin') test('Darwin 状态查询只观察，不接管旧组，普通进程直接执行时不排空自己的组', async t => {
+  const { create, config } = fixture(t);
+  const old = process.pid + 10;
+  const { task, file } = create({ pid: old, jobToken: randomUUID() });
+  const { state, row, cli } = fakeDarwin(t);
+  state.more = row(cli, old);
+  const signals: number[] = [];
+  t.mock.method(process, 'kill', (pid: number, signal: NodeJS.Signals | 0) => {
+    if (signal !== 0) signals.push(pid);
+    if (pid === old) throw ioError('ESRCH');
+    return true;
+  });
+  const result = await taskStatus(config, 'agy', { task_id: task.taskId });
+  assert.equal(result.phase, 'STOPPING');
+  assert.equal(result.errorCode, 'PROCESS_TERMINATION_UNCONFIRMED');
+  assert.ok(!fs.existsSync(file + '.stopped'));
+  assert.equal(state.scans, 1);
+  state.more = row(cli);
+  const data = create({ mode: 'code' });
+  await execute(data, async (_c, _m, _p, ctx) => {
+    assert.equal('detached' in cliSpawnOptions(ctx, {}), false);
+    assert.throws(() => cliSpawnOptions({ ...ctx, jobToken: ctx.token }, {}), codeIs('JOB_UNAVAILABLE'));
+    assert.throws(() => cliSpawnOptions({ ...ctx, signal: AbortSignal.abort() }, {}), codeIs('STOPPING'));
+    return { ...success };
+  });
+  assert.equal(data.task.status, 'SUCCESS');
+  assert.deepEqual(signals, []);
+  assert.equal(state.scans, 1);
+
+  const standby = create({ armed: false });
+  write(standby.file + '.launch', standby.launch);
+  let started = false;
+  registerBackend('agy', async () => backend('agy', async () => { started = true; return { ...success }; }));
+  state.leader = 1;
+  await workerMain(standby.file, standby.task.token);
+  assert.equal(started, false);
+  assert.equal(readTask(standby.file)?.errorCode, 'JOB_UNAVAILABLE');
+  assert.equal(readTask(standby.file)?.armed, false);
+  assert.deepEqual(signals, []);
+});
+
+test('Darwin dev + ino 互斥只比较根与祖先，共同父目录不冲突，续接仍严格绑定原路径', t => {
+  const { cwd, create, dir } = fixture(t);
+  const sibling = path.join(path.dirname(cwd), 'sibling'), alias = path.join(path.dirname(cwd), 'alias');
+  const sub = path.join(sibling, 'child');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.symlinkSync(sibling, alias, win ? 'junction' : 'dir');
+  assert.equal(overlaps(alias, sibling, 'darwin'), true);
+  assert.equal(overlaps(alias, sub, 'darwin'), true);
+  assert.equal(overlaps(sub, alias, 'darwin'), true);
+  assert.equal(overlaps(cwd, sub, 'darwin'), false);
+  assert.equal(overlaps(path.join(dir, 'missing-workspace'), sibling, 'darwin'), false);
+  assert.equal(overlaps(alias, sub, 'linux'), false);
+  const { task } = create();
+  register(dir, task, 'original');
+  fs.rmdirSync(cwd);
+  fs.symlinkSync(sibling, cwd, win ? 'junction' : 'dir');
+  assert.equal(overlaps(cwd, sibling, 'darwin'), true);
+  assert.throws(() => lookup(dir, 'agy', 'original', workspace(cwd)), codeIs('CONVERSATION_WORKSPACE_MISMATCH'));
+});
+
+if (process.platform === 'darwin') {
+  test('Darwin 仅信任首级 /tmp 与 /var 系统别名，后续链接和替换后的别名均拒绝', t => {
+    const { config, dir } = fixture(t);
+    assert.equal(config.stateDir.startsWith('/private/tmp/'), true);
+    const alias = config.stateDir.slice('/private'.length);
+    assert.equal(checkStatePath(alias), config.stateDir);
+    assert.equal(checkJobsDir(alias), dir);
+    assert.equal(directory({ ...config, stateDir: alias }), dir);
+    assert.equal(checkStatePath('/var/' + randomUUID()), '/private/var');
+    assert.throws(() => checkStatePath(alias, 'linux'), codeIs('STATE_DIR_UNAVAILABLE'));
+    const link = path.join(path.dirname(alias), 'user-link');
+    fs.symlinkSync(config.stateDir, link);
+    const stateDir = path.join(link, 'subdir');
+    assert.throws(() => checkStatePath(stateDir), codeIs('STATE_DIR_UNAVAILABLE'));
+    assert.throws(() => checkJobsDir(stateDir), codeIs('STATE_DIR_UNAVAILABLE'));
+    assert.throws(() => directory({ ...config, stateDir }), codeIs('STATE_DIR_UNAVAILABLE'));
+    assert.ok(!fs.existsSync(path.join(config.stateDir, 'subdir')));
+    const readlink = t.mock.method(fs, 'readlinkSync', () => 'private/tmp/../other');
+    assert.throws(() => checkStatePath(alias), codeIs('STATE_DIR_UNAVAILABLE'));
+    assert.throws(() => checkStatePath('/var/' + randomUUID()), codeIs('STATE_DIR_UNAVAILABLE'));
+    assert.equal(checkStatePath('/tmpfoo-' + randomUUID() + '/dir'), '/');
+    assert.equal(readlink.mock.callCount(), 2);
+  });
+
+  test('Darwin 仅允许当前用户所有且非全局可写的 /private/tmp 项目，保护系统和 Homebrew', t => {
+    for (const root of ['/private', '/private/tmp', '/private/etc', '/private/var', '/private/var/folders',
+      '/private/tmpfoo/a', '/Applications', '/Applications/a', '/opt/homebrew', '/opt/homebrew/bin']) {
+      assert.equal(validateWorkspaceSafety(root).safe, false, root);
+    }
+    const root = fs.mkdtempSync('/private/tmp/acb-safe-');
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const child = path.join(root, 'child');
+    fs.mkdirSync(child);
+    assert.equal(workspace(child), child);
+    assert.equal(workspace(root.slice('/private'.length)), root);
+    fs.chmodSync(root, 0o707);
+    assert.throws(() => workspace(child), codeIs('INVALID_WORKSPACE'));
+    fs.chmodSync(root, 0o700);
+    assert.ok(process.getuid);
+    t.mock.method(process as { getuid(): number }, 'getuid', () => fs.statSync(root).uid + 1);
+    assert.throws(() => workspace(child), codeIs('INVALID_WORKSPACE'));
+  });
+}
 
 test('S01 目录真实路径、锁退出、会话 256 字符与分端 SHA-256 绑定', t => {
   const { cwd, dir, create } = fixture(t);
@@ -945,6 +1159,7 @@ test('F1/F3 祖先并发替换为链接被拦截、jobs-v1 过宽权限被拒绝
   });
   const cfg: Config = { stateDir, schemaVersion: 1, codex: { defaultAutoApprove: false }, agy: { defaultAutoApprove: true } };
   assert.throws(() => directory(cfg), codeIs('STATE_DIR_UNAVAILABLE'));
+  assert.ok(!fs.existsSync(path.join(evil, 'state')));
   swapMock.mock.restore();
 
   const goodState = path.join(root, 'good'), goodJobs = path.join(goodState, 'jobs-v1');

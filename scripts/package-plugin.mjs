@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -171,8 +171,16 @@ function copyRuntime(npmPackageDir, targetRuntimeDir, runtimePackageJson) {
   fs.writeFileSync(path.join(targetRuntimeDir, 'package.json'), JSON.stringify(runtimePackageJson, null, 2) + '\n');
 }
 
+function resolveTar() {
+  if (process.platform === 'win32') return path.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'tar.exe');
+  for (const candidate of ['/usr/bin/tar', '/bin/tar', 'tar']) {
+    const result = spawnSync(candidate, ['--version'], { stdio: 'ignore', timeout: 5000 });
+    if (!result.error && result.status === 0) return candidate;
+  }
+  throw new Error('找不到可用的系统 tar，请安装 tar 后重试。');
+}
+
 export function packagePlugins(outputDir = path.join(root, 'release')) {
-  if (process.platform !== 'win32') throw new Error('当前打包脚本使用 Windows 自带 tar.exe。');
   const pkg = readJson(path.join(root, 'package.json'));
   const codexManifest = readJson(path.join(root, 'plugins-src/codex/plugin.json'));
   const agyManifest = readJson(path.join(root, 'plugins-src/antigravity/plugin.json'));
@@ -183,7 +191,7 @@ export function packagePlugins(outputDir = path.join(root, 'release')) {
   const required = [
     'dist/index.js', 'dist/tasks/worker.js', 'dist/backends/codex/index.js', 'dist/backends/agy/index.js',
     'LICENSE', 'NOTICE', 'README.md', 'config.example.json',
-    'plugins-src/install.ps1', 'plugins-src/README.md',
+    'plugins-src/install.ps1', 'plugins-src/install.sh', 'plugins-src/install.mjs', 'plugins-src/README.md',
     'plugins-src/codex/marketplace.json', 'plugins-src/codex/plugin.json', 'plugins-src/codex/mcp.json',
     'plugins-src/antigravity/plugin.json', 'plugins-src/antigravity/mcp_config.json'
   ];
@@ -191,7 +199,7 @@ export function packagePlugins(outputDir = path.join(root, 'release')) {
     if (!fs.existsSync(path.join(root, file))) throw new Error(`缺少必需文件：${file}（请先运行 npm run build）`);
   }
 
-  const tar = path.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'tar.exe');
+  const tar = resolveTar();
   const npmCli = resolveNpmCli();
   const run = (exe, argv, cwd = root) => execFileSync(exe, argv, {
     cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024
@@ -251,6 +259,10 @@ export function packagePlugins(outputDir = path.join(root, 'release')) {
 
     // 3. 统一安装入口与顶层文档
     fs.copyFileSync(path.join(root, 'plugins-src/install.ps1'), path.join(bundleRoot, 'install.ps1'));
+    copyTree(path.join(root, 'plugins-src/install.mjs'), path.join(bundleRoot, 'install.mjs'));
+    const wrapper = path.join(root, 'plugins-src/install.sh');
+    rejectLink(wrapper);
+    fs.writeFileSync(path.join(bundleRoot, 'install.sh'), fs.readFileSync(wrapper, 'utf8').replace(/\r\n?/g, '\n'), { mode: 0o755 });
     fs.copyFileSync(path.join(root, 'plugins-src/README.md'), path.join(bundleRoot, 'README.md'));
     fs.copyFileSync(path.join(root, 'README.md'), path.join(bundleRoot, 'USAGE.md'));
     fs.copyFileSync(path.join(root, 'LICENSE'), path.join(bundleRoot, 'LICENSE'));
@@ -267,7 +279,8 @@ export function packagePlugins(outputDir = path.join(root, 'release')) {
 
 function entryPath(file) {
   let resolved = path.resolve(file);
-  try { resolved = fs.realpathSync.native(resolved); } catch {}
+  try { resolved = fs.realpathSync.native(resolved); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { resolveConfigPath } from './config.js';
 import { windowsBaseEnv, windowsPowerShellPath } from './shared/env.js';
 import { clean } from './shared/sanitize.js';
+import { darwinSnapshot } from './tasks/posix.js';
 import { getBackend } from './tasks/registry.js';
 import { checkJobsDir, checkStatePath, TaskError } from './tasks/store.js';
 import type { BackendDoctorResult, BackendId, Config, DoctorCheckOptions, ToolResult } from './types.js';
@@ -86,10 +87,22 @@ async function backendCheck(config: Config, id: BackendId, options: DoctorOption
     error: clean(error instanceof Error ? error.message : String(error)), detail: {} }; }
 }
 
+function platformCheck(platform: NodeJS.Platform) {
+  const supervision = platform === 'win32' ? 'job-object' : platform === 'linux' ? 'procfs'
+    : platform === 'darwin' ? 'process-group-experimental' : undefined;
+  if (!supervision) return { ok: false, platform, errorCode: 'PLATFORM_UNSUPPORTED', error: '仅支持 Windows、Linux 和 macOS（实验性）。' };
+  if (platform === 'darwin') {
+    try { darwinSnapshot(); }
+    catch { return { ok: false, platform, supervision, errorCode: 'JOB_UNAVAILABLE', error: '无法读取完整的 /bin/ps 进程快照。' }; }
+  }
+  return { ok: true, platform, supervision };
+}
+
 export async function runDoctor(config: Config, target: BackendId | 'all' = 'all', options: DoctorOptions = {}): Promise<ToolResult> {
   const env = options.env ?? process.env, platform = options.platform ?? process.platform;
   const configPath = resolveConfigPath(env);
   const data: Record<string, unknown> = {
+    platform: platformCheck(platform),
     config: { ok: true, path: configPath, exists: fs.existsSync(configPath),
       codex: { defaultModel: config.codex.defaultModel ?? null, defaultEffort: config.codex.defaultEffort ?? null,
         defaultAutoApprove: config.codex.defaultAutoApprove },
@@ -104,7 +117,7 @@ export async function runDoctor(config: Config, target: BackendId | 'all' = 'all
   const ids: BackendId[] = target === 'all' ? ['codex', 'agy'] : [target];
   const reports = data.backends as Record<string, unknown>;
   for (const id of ids) reports[id] = await backendCheck(config, id, options);
-  const shared = [data.stateDirCheck, data.powershell].map(value => value as Record<string, unknown>);
+  const shared = [data.platform, data.stateDirCheck, data.powershell].map(value => value as Record<string, unknown>);
   const failed = shared.find(value => value.ok === false)
     ?? ids.map(id => reports[id] as Record<string, unknown>).find(value => value.ok === false);
   if (failed) return { kind: 'doctor', status: 'FAILED', errorCode: String(failed.errorCode ?? 'DOCTOR_FAILED'),

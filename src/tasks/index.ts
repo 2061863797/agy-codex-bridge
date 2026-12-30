@@ -60,8 +60,8 @@ function* records(dir: string, cwd: string, listing?: BackendId) {
   for (const file of files(dir)) {
     const binding = bindingFor(file);
     if (listing && binding && (binding.backend !== listing || isCollected(file, binding.token))) continue;
-    if (binding && !overlaps(binding.workspaceDir, cwd)) continue;
     if (binding && !listing && stopped(file, binding.token)) continue;
+    if (binding && (listing ? key(binding.workspaceDir) !== key(cwd) : !overlaps(binding.workspaceDir, cwd))) continue;
     const task = readTask(file);
     if (!task) {
       if (binding || fs.existsSync(file + '.armed')) invalid();
@@ -72,7 +72,7 @@ function* records(dir: string, cwd: string, listing?: BackendId) {
     if (!binding && task.revision === 1 && !task.armed && !fs.existsSync(file + '.armed')
       && (fs.existsSync(file + '.launch') || !pidExists(task.pid))) continue;
     if (listing && isCollected(file, task.token)) continue;
-    if (listing ? task.backend === listing && key(task.workspaceDir) === key(cwd) : overlaps(task.workspaceDir, cwd))
+    if (binding || (listing ? task.backend === listing && key(task.workspaceDir) === key(cwd) : overlaps(task.workspaceDir, cwd)))
       yield { file, task };
   }
 }
@@ -103,9 +103,10 @@ async function observe(file: string, task: Task, signal?: AbortSignal): Promise<
   if (receipt && stopped(file, task.token)) return terminal(file, fresh);
   if (fresh.revision !== task.revision) return observe(file, fresh, signal);
   if (identity === 'EXITED' && !signal?.aborted) {
-    if (process.platform !== 'win32') {
+    if (process.platform === 'darwin') confirmPosixStop(file, task, true);
+    else if (process.platform === 'linux') {
       if (!confirmPosixStop(file, task, true) && task.jobToken && await drainPosix(task)) confirmPosixStop(file, task, true);
-    } else if (!task.armed && !fs.existsSync(file + '.armed')) publish(file + '.stopped', task.token);
+    } else if (process.platform === 'win32' && !task.armed && !fs.existsSync(file + '.armed')) publish(file + '.stopped', task.token);
   }
   if (stopped(file, task.token)) return terminal(file, task);
   if (task.status === 'RUNNING' && identity !== 'EXITED')
@@ -210,6 +211,8 @@ async function startWorker(file: string, token: string) {
 }
 
 async function start(config: Config, backend: BackendId, mode: Mode, input: TaskInput, signal?: AbortSignal) {
+  if (!['win32', 'linux', 'darwin'].includes(process.platform))
+    throw new TaskError('PLATFORM_UNSUPPORTED', '仅支持 Windows、Linux 和 macOS（实验性）。');
   const cwd = workspace(input.workspace_dir), dir = directory(config);
   const session = input.conversation_id !== undefined ? lookup(dir, backend, input.conversation_id, cwd) : undefined;
   const prepared = await (await getBackend(backend)).prepare(config, mode, { ...input, workspace_dir: cwd },

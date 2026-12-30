@@ -1,5 +1,6 @@
-import { tmpdir } from 'node:os';
-import { win32 as winPath } from 'node:path';
+import fs from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import path, { win32 as winPath } from 'node:path';
 import type { BackendId } from '../types.js';
 
 export const BRIDGE_CHILD_ENV = 'AGY_CODEX_BRIDGE_CHILD';
@@ -41,6 +42,25 @@ export function envValue(env: NodeJS.ProcessEnv, name: string): string | undefin
     if (key.toLowerCase() === lower && env[key]?.trim()) return env[key];
   }
   return undefined;
+}
+
+export function cliSearchDirs(env: NodeJS.ProcessEnv): string[] {
+  const search = process.platform === 'win32' ? envValue(env, 'PATH') : env.PATH;
+  const dirs = (search ?? '').split(path.delimiter).map(p => p.replace(/^"|"$/g, '')).filter(path.isAbsolute);
+  if (process.platform === 'linux' || process.platform === 'darwin') {
+    dirs.push(path.join(env.HOME || homedir(), '.local', 'bin'), '/usr/local/bin');
+    if (process.platform === 'darwin') dirs.push('/opt/homebrew/bin');
+  }
+  return dirs;
+}
+
+export function executable(file: string): string | undefined {
+  if (!path.isAbsolute(file)) return;
+  try {
+    if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return;
+    if (process.platform !== 'win32' && !/\.[cm]?js$/i.test(file)) fs.accessSync(file, fs.constants.X_OK);
+    return file;
+  } catch { return undefined; }
 }
 
 export function deleteEnvKeys(env: NodeJS.ProcessEnv, names: readonly string[], caseInsensitive = true): void {

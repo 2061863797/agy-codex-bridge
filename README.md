@@ -10,37 +10,43 @@
 
 # agy ↔ Codex Bridge
 
-将 [agy-for-codex](https://github.com/2061863797/agy-for-codex) 与 [codex-for-agy](https://github.com/2061863797/codex-for-agy) 融合为一套**单一精炼内核、显式双角色 MCP 与双宿主原生插件**，实现 **Codex CLI** 与 **Antigravity (`agy` CLI / 桌面应用)** 之间的安全双向委派。
+**让 Antigravity (`agy`) 与 Codex 互相委派任务的双向 MCP 与双宿主原生插件。**
 
-**1.0.0 · 单二进制显式 `--target` · 结果协议 `schemaVersion: 3` · 跨端工作区互斥 + 双向防递归**
+**v1.0.0 · Windows 10/11 & Linux 正式支持 · macOS 实验性支持（Node.js ≥ 20）**
 
-[快速开始](#快速开始) · [下载插件包](https://github.com/2061863797/agy-codex-bridge/releases) · [插件安装说明](plugins-src/README.md) · [配置与环境变量](#配置与环境变量) · [安全与平台保障边界](#安全与平台保障边界)
+[解决什么问题](#解决什么问题) · [快速安装](#快速安装) · [实际使用例子](#实际使用例子) · [工具一览](#工具一览) · [可选配置](#可选配置) · [架构与安全说明](ARCHITECTURE.md)
 
-## 核心特性
+---
 
-- **单运行时双角色隔离**：同一份 `dist/index.js` 按显式参数 `--target codex`（给 Antigravity 宿主，只注册 `codex_*` 5 工具）或 `--target agy`（给 Codex 宿主，只注册 `antigravity_*` 4 工具）运行，缺省即快失败，零跨端工具污染。
-- **单一平铺状态目录与跨端工作区互斥**：所有任务统一落盘于 `%LOCALAPPDATA%\agy-codex-bridge\state\jobs-v1\`（POSIX `~/.local/state/agy-codex-bridge/jobs-v1/`），跨 Codex/agy 自动拦截同一目录及父子目录并发写入（且跨端冲突不泄露对端 `taskId`）；查询、等待、取消、断线找回（`view=tasks`）与最近 100 条历史清理均按后端严格隔离。
-- **双向递归零工具拦截**：两端启动真实 CLI（含 `execute`、`query`、`doctor`、`/usage`）均注入 `AGY_CODEX_BRIDGE_CHILD=1` 与 `CODEX_FOR_AGY_CHILD=1`；受托子进程内加载 MCP 时正常完成 stdio 握手但暴露 **0 个工具**，强行调用返回 JSON-RPC `-32602` + `RECURSION_BLOCKED`，后端入口再做二次拦截。
-- **统一进程树安全与两阶段 `.outcome` 持久恢复**：
-  - **Windows**：Worker 与独立 Supervisor 均经 CIM (`CREATE_BREAKAWAY_FROM_JOB`) 脱离宿主进程树；单 `WorkerJob`（`KILL_ON_JOB_CLOSE`）配合 `JobObjectBasicProcessIdList` + `IsProcessInJob` 实现一次性 `.drain/.drained` 执行子树排空与 `.stopped` 退出凭据，确保只读审计与 Git 快照严格发生在后代清空之后。
-  - **Linux**：独立 CLI 子进程组 + 独立 `jobToken`（不注入 worker）+ 连续两次 `/proc` 扫描 + `SIGKILL` 前身份复核 + 固化 `.stopped`。
-  - **`.outcome` 持久恢复**：`ReadonlyAudit` 捕获违规立即独占写入 `violation-observed`，执行结束后保留违规优先级并补齐完整最终结果，避免 `.json` 写失败时退化为 `WORKER_INTERRUPTED`。
-- **双宿主并列原生插件**：同一打包器产出含自包含 `runtime/` 的双并列插件根（Codex 市场格式 + Antigravity 原生格式），支持统一 `install.ps1 -Target Both|Codex|Agy [-Upgrade] [-DryRun]`。
+## 解决什么问题
 
-## 提供的工具
+当你同时使用 **Antigravity (`agy`)** 和 **Codex** 开发时，经常需要让两者配合——例如在 Antigravity 里写方案时叫 Codex 只读审查或独立改代码，或者在 Codex 里把调研/模块实现委派给 Antigravity 并行处理。
 
-| 运行角色 | 工具清单 | 特点 |
-| --- | --- | --- |
-| `--target codex`（Antigravity 侧） | `codex_ask`、`codex_code`、`codex_status`、`codex_wait`、`codex_cancel_task` | `codex_ask` 硬只读沙箱；`codex_status` 支持 `{}` 额度、`view=models`、`view=tasks`、`task_id`；`codex_wait` 配置 `background: "always"` 后台主动唤醒 |
-| `--target agy`（Codex 侧） | `antigravity_ask`、`antigravity_code`、`antigravity_status`、`antigravity_cancel_task` | `antigravity_ask` 支持可选 `read_only`（专属守卫插件 `agy-codex-bridge-readonly` + 双审计）与 `cli_mode=plan`；`antigravity_status` 支持 `{}` 原生 `/usage` 额度、`view=tasks` 断线找回与 `task_id` |
+`agy-codex-bridge` 将原来的 [agy-for-codex](https://github.com/2061863797/agy-for-codex) 与 [codex-for-agy](https://github.com/2061863797/codex-for-agy) 合并为**一套工具、一份配置**：
 
-## 快速开始
+- **两端互相委派**：Antigravity 可直接调用本机 Codex，Codex 也可直接调用本机 Antigravity，各自复用你本机已登录的 CLI 账号。
+- **不撞目录**：两端共享工作区锁，同一个项目目录（含父子目录）不会出现两个智能体同时改花文件。
+- **不无限套娃**：自动双向防递归，被委派的一方不会反过来再回调发起方。
+- **不丢长任务**：支持异步后台运行、任务完成后主动唤醒、中途取消，以及断线后按目录找回结果。
+- **随时查额度**：可直接查询 Codex 或 Antigravity 当前额度与可用模型。
 
-提供三种接入方式（同一宿主仅保留一种，避免重复注册工具）：
+> **平台支持说明**：
+> - **Windows 10/11 / Linux**：正式支持。
+> - **macOS（实验性支持）**：采用进程组级排空，CI 在 Apple Silicon（`macos-latest`）自动验证，Intel Mac 暂未独立实测；详见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
+---
+
+## 快速安装
+
+任选下面一种方式接入即可（同一个宿主内不要重复安装多种方式，避免工具重名）：
 
 ### 方式一：下载双宿主插件包一键安装（推荐，自带全部 Skill 与规则）
 
-直接从 [GitHub Releases](https://github.com/2061863797/agy-codex-bridge/releases) 下载最新 `agy-codex-bridge-plugin-1.0.0.zip`，完整解压到**长期保留**的本地目录（例如 `%LOCALAPPDATA%\agy-codex-bridge\agy-codex-bridge-plugin-1.0.0`），在解压目录内执行：
+1. 前往 [GitHub Releases](https://github.com/2061863797/agy-codex-bridge/releases) 下载最新 `agy-codex-bridge-plugin-1.0.0.zip`。
+2. 完整解压到一个**长期保留**的本地目录（例如 Windows 的 `%LOCALAPPDATA%\agy-codex-bridge\agy-codex-bridge-plugin-1.0.0` 或 Linux / macOS 的 `~/.local/share/agy-codex-bridge/agy-codex-bridge-plugin-1.0.0`）。
+3. 在解压根目录执行对应平台安装命令：
+
+**Windows（PowerShell）**：
 
 ```powershell
 # 先预演检查，再同时安装到 Codex 与 Antigravity
@@ -52,18 +58,29 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target Agy -Upgrade
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target Codex -Upgrade
 ```
 
-插件包自带独立运行时、全部生产依赖、`/codex` 与 `/codex-完美协作`（Antigravity 侧）以及 `antigravity-delegation`（Codex 侧）技能；详细说明见 [plugins-src/README.md](plugins-src/README.md)。
+**Linux / macOS（POSIX Shell）**：
 
-### 方式二：通过 `npx` 免下载直接使用（纯 MCP 轻量接入）
+```sh
+# 先预演检查，再同时安装到 Codex 与 Antigravity
+sh ./install.sh --target both --dry-run
+sh ./install.sh --target both
 
-无需克隆源码仓库或下载 ZIP，直接通过 `npx` 启动对应角色的 MCP 服务或双端自检：
+# 仅安装单端或升级已有版本
+sh ./install.sh --target agy --upgrade
+sh ./install.sh --target codex --upgrade
+```
 
-```powershell
-# 运行双端环境自检
+插件包自带独立运行时、Antigravity 侧 `/codex` 与 `/codex-完美协作` 技能与防误触发规则，以及 Codex 侧 `antigravity-delegation` 技能；更多参数见 [plugins-src/README.md](plugins-src/README.md)。
+
+### 方式二：通过 `npx` 免下载接入（Windows / Linux / macOS 通用，纯 MCP）
+
+先跑一次双端环境自检，确认本机 `codex` 与 `agy` 可用：
+
+```bash
 npx -y agy-codex-bridge --doctor
 ```
 
-- **在 Codex 中手动接入（`~/.codex/config.toml`）**：
+- **在 Codex 中接入**（写入 `~/.codex/config.toml`）：
 
 ```toml
 [mcp_servers.agy-codex-bridge-agy]
@@ -71,7 +88,7 @@ command = "npx"
 args = ["-y", "agy-codex-bridge", "--target", "agy"]
 ```
 
-- **在 Antigravity 中手动接入（MCP 配置）**：
+- **在 Antigravity 中接入**（写入 MCP 配置）：
 
 ```json
 {
@@ -88,41 +105,75 @@ args = ["-y", "agy-codex-bridge", "--target", "agy"]
 }
 ```
 
-> 提示：`npx` 方式仅提供 MCP 工具；如需自动装入配套 Skill 与常驻防误触发规则，请使用方式一。
+> `npx` 方式只提供 MCP 工具；如需自动安装配套 Skill 和防误触发规则，优先使用方式一。
 
-### 方式三：从源码克隆构建与本地打包
+### 方式三：从源码构建
 
-```powershell
+```bash
 git clone https://github.com/2061863797/agy-codex-bridge.git
 cd agy-codex-bridge
 npm ci
 npm run check
 node dist/index.js --doctor
-npm run package:plugin
+npm run package:plugin   # 在 release/ 生成全平台通用插件包与 ZIP
 ```
 
-`--doctor` 支持 `--target codex|agy|all`（默认 `all`），检查统一配置、本机状态目录原子硬链接与路径安全、Windows PowerShell `FullLanguage`、旧版并存插件冲突提示，以及两端 CLI 版本/认证/守卫状态。`npm run package:plugin` 会在 `release/` 下生成自包含插件目录与 UTF-8 ZIP 压缩包。
+---
 
-## 配置与环境变量
+## 实际使用例子
 
-默认配置路径（无需配置即可开箱跟随两端本机默认模型与强度）：
-- Windows：`%LOCALAPPDATA%\agy-codex-bridge\config.json`
-- macOS / Linux：`~/.config/agy-codex-bridge/config.json`
+### 例子 1：在 Antigravity 里让 Codex 只读审查代码
 
-示例见 [config.example.json](config.example.json)：
+直接在 Antigravity 对话框输入：
+
+> 让 Codex 审查一下 `src/auth/` 的鉴权逻辑，只列风险清单，不要改代码。
+
+实际流程：
+1. Antigravity 调用 `codex_ask`（只读沙箱），把目标目录与问题交给本机 Codex。
+2. 如果耗时超过同步窗口，任务自动转入后台，Antigravity 通过 `codex_wait` 挂起等待并在完成后自动唤醒（无需手动轮询）。
+3. 拿到 Codex 返回的问题清单与 `conversation_id` 后，你可以直接追问继续讨论，或在确认方案后让 Codex 用 `codex_code` 实施修复。
+
+安装了方式一插件包后，还可以直接输入 `/codex-完美协作` 走「先多轮只读对齐 → 授权编码 → 新会话对抗式冷眼复核」完整流程。
+
+### 例子 2：在 Codex 里委派 Antigravity 只读排查再改代码
+
+直接在 Codex 对话框输入：
+
+> 用 Antigravity 只读模式帮我梳理 `src/payments/` 的回调状态机，看看有没有重复扣款风险。
+
+实际流程：
+1. Codex 调用 `antigravity_ask(read_only: true)`，在只读守卫保护下让本机 `agy` 分析代码。
+2. 若确认有 Bug，可直接复用返回的 `conversation_id` 调用 `antigravity_code` 在同一上下文里动手修复并跑测试。
+
+---
+
+## 工具一览
+
+| 宿主侧 | 启动角色 | 暴露工具 | 用途 |
+| :--- | :--- | :--- | :--- |
+| **Antigravity 侧** | `--target codex` | `codex_ask`、`codex_code`、`codex_status`、`codex_wait`、`codex_cancel_task` | 只读分析、授权编码、查额度/模型/任务列表、后台主动等待、取消任务 |
+| **Codex 侧** | `--target agy` | `antigravity_ask`、`antigravity_code`、`antigravity_status`、`antigravity_cancel_task` | 只读/计划/常规分析、授权编码、查原生 `/usage` 额度与任务找回、取消任务 |
+
+---
+
+## 可选配置
+
+默认**零配置开箱即用**（跟随本机 Codex 与 Antigravity 的默认模型）。如需固定默认模型、推理强度或 CLI 路径，可创建配置文件：
+
+- **Windows**：`%LOCALAPPDATA%\agy-codex-bridge\config.json`
+- **Linux / macOS**：`~/.config/agy-codex-bridge/config.json`
+
+完整示例见 [config.example.json](config.example.json)：
 
 ```json
 {
   "schemaVersion": 1,
-  "stateDir": "C:/Users/<User>/AppData/Local/agy-codex-bridge/state",
   "codex": {
-    "codexPath": "C:/path/to/codex.exe",
     "defaultModel": "gpt-5-codex",
     "defaultEffort": "high",
     "defaultAutoApprove": true
   },
   "agy": {
-    "agyPath": "C:/Users/<User>/AppData/Local/agy/bin/agy.exe",
     "defaultModel": "gemini-4-neon-high",
     "defaultEffort": "high",
     "defaultAutoApprove": true
@@ -130,22 +181,20 @@ npm run package:plugin
 }
 ```
 
-| 环境变量 | 作用 |
-| --- | --- |
+常用环境变量覆盖：
+
+| 环境变量 | 说明 |
+| :--- | :--- |
 | `AGY_CODEX_BRIDGE_CONFIG` | 指定配置文件绝对路径 |
-| `AGY_CODEX_BRIDGE_STATE_DIR` | 覆盖 `stateDir`（本机支持原子硬链接的绝对目录） |
-| `AGY_CODEX_BRIDGE_CODEX_PATH` | 覆盖 `codex.codexPath` |
-| `AGY_CODEX_BRIDGE_AGY_PATH` / `AGY_PATH` | 覆盖 `agy.agyPath` |
+| `AGY_CODEX_BRIDGE_STATE_DIR` | 指定任务状态目录（需本机私有目录且支持硬链接） |
+| `AGY_CODEX_BRIDGE_CODEX_PATH` | 指定 `codex` 可执行文件绝对路径 |
+| `AGY_CODEX_BRIDGE_AGY_PATH` / `AGY_PATH` | 指定 `agy` 可执行文件绝对路径 |
 | `AGY_CODEX_BRIDGE_SKIP_AGY_VERSION_CHECK` | 设为 `1` 时跳过 `agy >= 1.1.15` 版本预检 |
 
-## 安全与平台保障边界
+---
 
-- **单用户私有状态目录**：POSIX 下强制校验 `stateDir` 与 `jobs-v1` 为当前用户私有权限（`0700`）并拒绝符号链接；Windows 下默认 `%LOCALAPPDATA%\agy-codex-bridge\state` 具备单用户隔离，若通过 `stateDir` 或 `AGY_CODEX_BRIDGE_STATE_DIR` 指定自定义本地目录，请确保该目录为当前用户私有（不支持 UNC、符号链接/junction 或多用户共享可写目录）。
-- **Windows 唯一 Supervisor**：Worker 与 Supervisor 均脱离宿主进程树；若 Supervisor 在极端情况下被外部手动强杀，`KILL_ON_JOB_CLOSE` 会终止受控进程树，且因缺失 `.stopped` 凭据按 **fail-closed** 持续保留目录占用，不按 PID 消失或超时自动解锁。
-- **Linux 轻量停止保障**：采用独立 CLI 子进程组 + 独立 `jobToken` + 两次 `/proc` 空扫描 + 信号前身份复核，不强制依赖 cgroup v2。覆盖进程组与保留环境变量标记的逃逸后代；若需内核级阻止任意清空环境变量的进程，应配合容器或 cgroup v2 使用。
-- **agy 只读守卫**：`antigravity_ask(read_only: true)` 在 `~/.gemini/config/plugins/agy-codex-bridge-readonly/` 维护专属 `PreToolUse` 守卫并在任务结束后逐步骤核对守卫日志，但不等同于操作系统级只读挂载。
-- **成果验收**：`SUCCESS` 仅代表 CLI 正常返回，差异核查与测试验收始终由发起方与用户负责；失败、取消与超时均保留已有文件修改与部分输出。
+## 更多文档与许可证
 
-## 许可证
-
-[MIT](LICENSE)，第三方声明见 [NOTICE](NOTICE)。
+- **内部架构与安全边界**（进程树监护、原子状态恢复、只读双审计与三平台保障差异）：[ARCHITECTURE.md](ARCHITECTURE.md)
+- **插件打包、升级与旧版迁移说明**：[plugins-src/README.md](plugins-src/README.md)
+- **许可证**：[MIT](LICENSE)，第三方声明见 [NOTICE](NOTICE)

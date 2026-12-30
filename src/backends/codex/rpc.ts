@@ -1,9 +1,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { buildChildEnv, envValue } from '../../shared/env.js';
+import { buildChildEnv, cliSearchDirs, envValue, executable } from '../../shared/env.js';
 import { clean, MAX_DEBUG_LOG_BYTES, obj, str, type Obj } from '../../shared/sanitize.js';
 import { cliSpawnOptions } from '../../tasks/posix.js';
 import type { Config, ExecutionContext } from '../../types.js';
@@ -16,17 +16,12 @@ export class CodexError extends Error {
 }
 
 const win = process.platform === 'win32';
-function executable(candidate: string): string | undefined {
-  if (!path.isAbsolute(candidate)) return;
-  try { if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate; } catch { /* 跳过不可访问 PATH 条目 */ }
-}
 
 // 优先运行 npm 安装的原生二进制，避免 .cmd 转义和额外的进程层。
 export function findCodex(config: Config['codex'], env: NodeJS.ProcessEnv = process.env): string {
   if (config.codexPath && !executable(config.codexPath))
-    throw new CodexError('CODEX_NOT_FOUND', '配置的 codexPath 不存在，请指定 Codex 可执行文件的绝对路径。');
-  const searchPath = win ? envValue(env, 'PATH') : env.PATH;
-  const paths = (searchPath ?? '').split(path.delimiter).map(p => p.replace(/^"|"$/g, ''));
+    throw new CodexError('CODEX_NOT_FOUND', '配置的 codexPath 不存在或不可执行，请检查路径与执行权限。');
+  const paths = cliSearchDirs(env);
   const appData = win && envValue(env, 'APPDATA');
   if (appData) paths.push(path.join(appData, 'npm'));
   if (config.codexPath && (!win || !/\.(cmd|ps1)$/i.test(config.codexPath))) return config.codexPath;
@@ -43,7 +38,7 @@ export function findCodex(config: Config['codex'], env: NodeJS.ProcessEnv = proc
     const entry = executable(path.join(pkg, 'bin', 'codex.js'));
     if (entry) return entry;
   }
-  throw new CodexError('CODEX_NOT_FOUND', '未找到 Codex。请安装 Codex CLI，或将 codexPath 指向 codex.exe 或官方 Node.js 入口。');
+  throw new CodexError('CODEX_NOT_FOUND', '未找到 Codex。请安装 Codex CLI，或将 codexPath 指向可执行文件或官方 Node.js 入口。');
 }
 
 interface Pending {

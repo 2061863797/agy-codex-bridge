@@ -1,18 +1,15 @@
-import fs from 'node:fs';
 import path from 'node:path';
-import { envValue } from '../../shared/env.js';
+import { cliSearchDirs, envValue, executable } from '../../shared/env.js';
 import { TaskError } from '../../tasks/store.js';
 import type { Config, PreparedTask } from '../../types.js';
 
 export function findAgy(config: Config, env = process.env) {
   const win = process.platform === 'win32', explicit = config.agy.agyPath;
-  const paths = (envValue(env, 'PATH') ?? '').split(path.delimiter).map(p => p.replace(/^"|"$/g, ''))
-    .filter(path.isAbsolute).map(dir => path.join(dir, win ? 'agy.exe' : 'agy'));
+  const paths = cliSearchDirs(env).map(dir => path.join(dir, win ? 'agy.exe' : 'agy'));
   const local = envValue(env, 'LOCALAPPDATA');
   if (win && local) paths.push(path.join(local, 'agy', 'bin', 'agy.exe'));
   for (const file of explicit ? [explicit] : paths) {
-    if (!path.isAbsolute(file)) continue;
-    try { if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) continue; } catch { continue; }
+    if (!executable(file)) continue;
     return /\.[cm]?js$/i.test(file) ? { executable: process.execPath, cliArgsPrefix: [file] }
       : { executable: file, cliArgsPrefix: [] };
   }

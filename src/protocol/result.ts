@@ -24,6 +24,7 @@ const isolationError: ErrorRule = { ...preparingError, nextAction: '检查 Codex
 const approvalAction = '检查任务范围和本机审批策略，确认是否具备执行权限。';
 export const ERROR_RULES = new Map<string, ErrorRule>([
   ['AGY_NOT_FOUND', preparingError], ['AGY_VERSION_UNSUPPORTED', { ...preparingError, nextAction: '升级 agy 后重新提交，保留原模型和后端。' }],
+  ['PLATFORM_UNSUPPORTED', { ...preparingError, noResume: true, nextAction: '请在 Windows、Linux 或 macOS（实验性）上运行。' }],
   ['AGY_VERSION_UNREADABLE', { ...preparingError, nextAction: '核对 agy 路径与 agy --version 输出，确认版本后再提交。' }],
   ['RECURSION_BLOCKED', { ...preparingError, noResume: true, nextAction: '子进程禁止递归委派，请由原调用方处理任务。' }],
   ['READONLY_VIOLATION', { stage: 'RESULT', noResume: true, nextAction: '检查只读守卫记录及工作区变更，向用户说明情况，不要自动还原或重跑。' }],
